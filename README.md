@@ -2,12 +2,12 @@
 
 Automatically sort downloaded reels (`.mp4`, `.mov`, `.mkv`, `.webm`) and images (`.jpg`, `.jpeg`, `.png`, `.webp`, `.bmp`, `.avif`, `.heic`) into `Study`, `Fashion`, `Exercise`, or `Other` subfolders using **OpenCV** and **Gemini 2.5 Flash** (or OpenAI, Anthropic, OpenRouter, Groq, or any OpenAI-compatible vision model).
 
-Instead of uploading or processing entire videos locally, this tool grabs the middle frame (50% at 512px) first in small batches and only falls back to 3 frames (~20%, ~50%, ~80% at 768px) when the model returns `Other` or low confidence.
+Instead of uploading or processing entire videos locally, this tool grabs 3 representative frames per video (1st frame at 0%, 50%, and 85% at 768px) or 1 frame per image (512px) in small batches.
 
 ## Features
 
 - **Videos & Images**: Supports `.mp4`, `.mov`, `.mkv`, `.webm` videos plus `.jpg`, `.jpeg`, `.png`, `.webp`, `.bmp`, `.avif`, and `.heic` images.
-- **1-Frame First + 3-Frame Fallback**: Sends just the middle frame (50%, max 512px) first; escalates to 3 frames (20%, 50%, 80%, max 768px) only for videos classified as `Other` or low confidence.
+- **3-Frame Video Sampling**: Extracts 3 frames per video (0%, 50%, 85%, max 768px) upfront—plus 1 frame per image (max 512px)—to avoid single-frame misclassifications.
 - **Batched & Parallel**: Groups uncached items into batches (default 5) and runs frame extraction and API calls concurrently (`--workers 3`) with a shared rate limiter.
 - **Structured JSON Output**: Uses Gemini `response_schema` and a tight `max_output_tokens` cap for reliable category, topic, and confidence parsing.
 - **SHA-256 Deduplication**: Hashes root-folder files upfront to reuse classifications for identical files under different names (flagging duplicates or skipping them with `--skip-duplicates`).
@@ -15,7 +15,7 @@ Instead of uploading or processing entire videos locally, this tool grabs the mi
 - **Automatic Category Discovery**: Temporarily indexes `Other` media by topic (e.g., `Other: Cooking`). When multiple items share a topic at the end of a run, it creates a dedicated folder, moves them out of `Other/`, remembers the new category for future runs, and cleans up the temporary index.
 - **Multi-Provider API Keys**: Supports Google Gemini (`GEMINI_API_KEY`), OpenAI (`OPENAI_API_KEY`), Anthropic (`ANTHROPIC_API_KEY`), OpenRouter (`OPENROUTER_API_KEY`), Groq (`GROQ_API_KEY`), or any OpenAI-compatible `--base-url`.
 - **Interactive Rate-Limit Fallback**: If a model hits rate limits after retries, displays a numbered list of free-tier Gemini Flash models (`gemini-2.5-flash`, `gemini-2.5-flash-lite`, `gemini-2.0-flash`, `gemini-2.0-flash-lite`, plus any additional Flash models available on your API key) or lets you enter any custom model ID (including from another configured provider) and continue without losing progress.
-- **Persistent Settings & Startup Menu**: Remembers your last-used settings (source/dest folders, provider, model, `--min-new-category`, etc.) in `.classifier_config.json`. On interactive startup, shows your current settings and lets you start, change settings, or manage categories (`rename`, `combine`, `remove`). Use `-y` / `--yes` to skip the menu.
+- **Persistent Settings & Startup Menu**: Remembers your last-used settings (source/dest folders, provider, model, `--min-new-category`, etc.) in `.classifier_config.json`. On interactive startup, shows your current settings and lets you start, change settings, or manage categories (`rename`, `combine`, `remove`, `add`, `edit hint`—persisting aliases and optional short AI hints in `.creator_cache.json` so future sorts follow your edits). Use `-y` / `--yes` to skip the menu.
 - **Safe File Handling**: Automatically creates category subfolders, avoids overwriting duplicate filenames (`reel (1).mp4`), and supports `--dry-run` to preview before moving.
 
 ## Prerequisites
