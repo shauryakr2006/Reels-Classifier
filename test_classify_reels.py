@@ -69,14 +69,6 @@ class TestClassifyReels(unittest.TestCase):
             for frame_bytes in frames:
                 self.assertTrue(frame_bytes.startswith(b"\xff\xd8"))
 
-    def test_normalize_category(self) -> None:
-        self.assertEqual(classify_reels.normalize_category("Study"), "Study")
-        self.assertEqual(classify_reels.normalize_category("  fashion. "), "Fashion")
-        self.assertEqual(classify_reels.normalize_category("Exercise!"), "Exercise")
-        self.assertEqual(classify_reels.normalize_category("Other"), "Other")
-        self.assertEqual(classify_reels.normalize_category("Cooking"), "Other")
-        self.assertEqual(classify_reels.normalize_category(None), "Other")
-
     def test_expanded_media_extensions(self) -> None:
         for ext in (".mp4", ".mov", ".mkv", ".webm"):
             self.assertIn(ext, classify_reels.VIDEO_EXTENSIONS)
@@ -167,22 +159,20 @@ class TestClassifyReels(unittest.TestCase):
             self.assertTrue((src / "Study" / "notes.jpg").exists())
             self.assertTrue((src / "Fashion" / "reel.mp4").exists())
 
-    def test_single_frame_first_and_three_frame_fallback_when_unsure(self) -> None:
+    def test_three_frames_sent_upfront_per_video(self) -> None:
+        self.assertEqual(classify_reels.FRAME_POSITIONS, (0.0, 0.50, 0.85))
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / "downloads"
             src.mkdir()
-            clear_vid = src / "clear.mp4"
-            unsure_vid = src / "unsure.mp4"
-            _create_dummy_mp4(clear_vid, frame_count=20, seed=1)
-            _create_dummy_mp4(unsure_vid, frame_count=20, seed=2)
+            vid1 = src / "vid1.mp4"
+            vid2 = src / "vid2.mp4"
+            _create_dummy_mp4(vid1, frame_count=20, seed=1)
+            _create_dummy_mp4(vid2, frame_count=20, seed=2)
 
             mock_client = MagicMock()
-            # Pass 1: 1 batch call for both videos (1 frame each). unsure_vid returns low confidence.
-            # Pass 2: 1 single call for unsure_vid with 3 frames -> resolves to Exercise.
-            mock_client.models.generate_content.side_effect = [
-                _json_batch(("Study", None, "high"), ("Fashion", None, "low")),
-                _json_single("Exercise", None, "high"),
-            ]
+            mock_client.models.generate_content.return_value = _json_batch(
+                ("Study", None, "high"), ("Exercise", None, "high")
+            )
 
             counts = classify_reels.process_folder(
                 source_dir=src,
@@ -192,19 +182,16 @@ class TestClassifyReels(unittest.TestCase):
                 delay=0,
                 workers=1,
             )
-            self.assertEqual(mock_client.models.generate_content.call_count, 2)
+            self.assertEqual(mock_client.models.generate_content.call_count, 1)
             self.assertEqual(counts["Study"], 1)
             self.assertEqual(counts["Exercise"], 1)
-            self.assertTrue((src / "Study" / "clear.mp4").exists())
-            self.assertTrue((src / "Exercise" / "unsure.mp4").exists())
+            self.assertTrue((src / "Study" / "vid1.mp4").exists())
+            self.assertTrue((src / "Exercise" / "vid2.mp4").exists())
 
-            # Verify Pass 1 sent 2 image parts (1 per video) and Pass 2 sent 3 image parts
+            # Verify 3 frames per video (6 image parts total) were sent upfront
             pass1_contents = mock_client.models.generate_content.call_args_list[0].kwargs["contents"]
-            pass2_contents = mock_client.models.generate_content.call_args_list[1].kwargs["contents"]
             pass1_images = [c for c in pass1_contents if hasattr(c, "inline_data")]
-            pass2_images = [c for c in pass2_contents if hasattr(c, "inline_data")]
-            self.assertEqual(len(pass1_images), 2)
-            self.assertEqual(len(pass2_images), 3)
+            self.assertEqual(len(pass1_images), 6)
 
     def test_deduplicates_identical_files_by_sha256(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -655,6 +642,371 @@ class TestClassifyReels(unittest.TestCase):
         models = classify_reels.list_gemini_flash_models(None)
         for expected in classify_reels.GEMINI_FREE_FLASH_MODELS:
             self.assertIn(expected, models)
+
+    def test_persistent_user_config_save_and_load(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / classify_reels.CONFIG_FILENAME
+            cfg = classify_reels.load_user_config(cfg_path)
+            cfg["model"] = "gemini-2.5-flash-lite"
+            cfg["min_new_category"] = 4
+            cfg["source"] = str(Path(tmp) / "my_reels")
+            classify_reels.save_user_config(cfg, cfg_path)
+
+            reloaded = classify_reels.load_user_config(cfg_path)
+            self.assertEqual(reloaded["model"], "gemini-2.5-flash-lite")
+            self.assertEqual(reloaded["min_new_category"], 4)
+            self.assertEqual(reloaded["source"], str(Path(tmp) / "my_reels"))
+
+    def test_category_rename_combine_and_remove(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Study").mkdir()
+            (root / "Fashion").mkdir()
+            (root / "Cooking").mkdir()
+            (root / "Study" / "notes.mp4").write_bytes(b"study")
+            (root / "Fashion" / "fit.mp4").write_bytes(b"fashion")
+            (root / "Cooking" / "pasta.mp4").write_bytes(b"cook")
+
+            cache_path = root / classify_reels.CREATOR_CACHE_FILENAME
+            classify_reels.save_classifier_state(
+                cache_path,
+                creators={"alice": "Study", "bob": "Cooking", "cara": "Fashion"},
+                custom_categories=["Cooking"],
+                creator_stats={
+                    "alice": {"counts": {"Study": 2}, "other_kind": None},
+                    "bob": {"counts": {"Cooking": 2}, "other_kind": None},
+                    "cara": {"counts": {"Fashion": 2}, "other_kind": None},
+                },
+            )
+
+            # Rename Study -> Learning
+            moved = classify_reels.rename_category(root, "Study", "Learning", cache_path=cache_path)
+            self.assertEqual(moved, 1)
+            self.assertTrue((root / "Learning" / "notes.mp4").exists())
+            self.assertFalse((root / "Study").exists())
+            creators, _, _ = classify_reels.load_classifier_state(root, cache_path)
+            self.assertEqual(creators["alice"], "Learning")
+
+            # Combine Cooking + Learning -> Education
+            moved = classify_reels.combine_categories(
+                root, ["Cooking", "Learning"], "Education", cache_path=cache_path
+            )
+            self.assertEqual(moved, 2)
+            self.assertTrue((root / "Education" / "notes.mp4").exists())
+            self.assertTrue((root / "Education" / "pasta.mp4").exists())
+            creators, custom_cats, _ = classify_reels.load_classifier_state(root, cache_path)
+            self.assertEqual(creators["alice"], "Education")
+            self.assertEqual(creators["bob"], "Education")
+            self.assertIn("Education", custom_cats)
+
+            # Remove Fashion -> moves files to Other and clears cara's lock
+            moved = classify_reels.remove_category(root, "Fashion", cache_path=cache_path)
+            self.assertEqual(moved, 1)
+            self.assertTrue((root / "Other" / "fit.mp4").exists())
+            active = classify_reels.get_active_categories(root, cache_path)
+            self.assertNotIn("Fashion", active)
+            creators, _, _ = classify_reels.load_classifier_state(root, cache_path)
+            self.assertNotIn("cara", creators)
+
+    def test_startup_menu_changes_settings_and_starts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / classify_reels.CONFIG_FILENAME
+            cfg = classify_reels.default_user_config()
+            cfg["source"] = tmp
+            # Choose 2 (Change settings) -> 5 (Min new category) -> "4" -> Enter (back) -> 1 (Start)
+            with unittest.mock.patch("builtins.input", side_effect=["2", "5", "4", "", "1"]):
+                should_start = classify_reels.show_startup_menu(cfg, config_path=cfg_path)
+            self.assertTrue(should_start)
+            reloaded = classify_reels.load_user_config(cfg_path)
+            self.assertEqual(reloaded["min_new_category"], 4)
+
+    def test_duplicate_marked_error_when_original_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "downloads"
+            src.mkdir()
+            v1 = src / "a_orig.mp4"
+            v2 = src / "b_dup.mp4"
+            _create_dummy_mp4(v1, seed=11)
+            v2.write_bytes(v1.read_bytes())
+
+            mock_client = MagicMock()
+            mock_client.models.generate_content.side_effect = RuntimeError("API failure")
+
+            counts = classify_reels.process_folder(
+                source_dir=src,
+                dest_root=src,
+                client=mock_client,
+                dry_run=False,
+                delay=0,
+                workers=1,
+            )
+            self.assertEqual(counts["Errors"], 2)
+            self.assertEqual(counts["Other"], 0)
+            self.assertFalse((src / "Other").exists())
+            self.assertTrue(v1.exists())
+            self.assertTrue(v2.exists())
+
+    def test_model_switch_rejects_provider_without_api_key(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "downloads"
+            src.mkdir()
+            v1 = src / "reel1.mp4"
+            _create_dummy_mp4(v1, seed=12)
+
+            mock_client = MagicMock(spec=classify_reels.genai.Client)
+            mock_client.models.generate_content.side_effect = RuntimeError("429 RESOURCE_EXHAUSTED")
+
+            with unittest.mock.patch("classify_reels.time.sleep"):
+                counts = classify_reels.process_folder(
+                    source_dir=src,
+                    dest_root=src,
+                    client=mock_client,
+                    model="gemini-2.5-flash",
+                    dry_run=False,
+                    delay=0,
+                    on_rate_limit=lambda _m, _e: "gpt-4o-mini",
+                    provider_keys={"gemini": "AIza-only"},
+                )
+            self.assertEqual(counts["Errors"], 1)
+            # Ensure gpt-4o-mini was never sent to the Gemini client
+            for call in mock_client.models.generate_content.call_args_list:
+                self.assertEqual(call.kwargs["model"], "gemini-2.5-flash")
+
+    def test_move_failure_does_not_update_counts_or_creator_cache(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "downloads"
+            src.mkdir()
+            v1 = src / "alice_1111111111.mp4"
+            _create_dummy_mp4(v1, seed=13)
+
+            mock_client = MagicMock()
+            mock_client.models.generate_content.return_value = _json_single("Study", None, "high")
+
+            with unittest.mock.patch("classify_reels.move_video", side_effect=PermissionError("locked")):
+                counts = classify_reels.process_folder(
+                    source_dir=src,
+                    dest_root=src,
+                    client=mock_client,
+                    dry_run=False,
+                    delay=0,
+                )
+            self.assertEqual(counts["Errors"], 1)
+            self.assertEqual(counts["Study"], 0)
+            self.assertFalse((src / classify_reels.CREATOR_CACHE_FILENAME).exists())
+
+    def test_removed_base_category_can_be_relearned(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "downloads"
+            src.mkdir()
+            cache_path = src / classify_reels.CREATOR_CACHE_FILENAME
+            classify_reels.save_classifier_state(
+                cache_path,
+                creators={},
+                custom_categories=[],
+                base_categories=["Study", "Exercise"],
+            )
+            f1 = src / "fit1.mp4"
+            f2 = src / "fit2.mp4"
+            _create_dummy_mp4(f1, seed=1)
+            _create_dummy_mp4(f2, seed=2)
+
+            mock_client = MagicMock()
+            mock_client.models.generate_content.side_effect = [
+                _json_batch(("Other", "Fashion", "high"), ("Other", "Fashion", "high")),
+                _json_single("Other", "Fashion", "high"),
+                _json_single("Other", "Fashion", "high"),
+            ]
+
+            counts = classify_reels.process_folder(
+                source_dir=src,
+                dest_root=src,
+                client=mock_client,
+                dry_run=False,
+                delay=0,
+                workers=1,
+            )
+            self.assertEqual(counts["Fashion"], 2)
+            self.assertTrue((src / "Fashion" / f1.name).exists())
+            self.assertTrue((src / "Fashion" / f2.name).exists())
+
+    def test_provider_client_http_requests_and_429(self) -> None:
+        # OpenAI-compatible
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = {
+            "choices": [{"message": {"content": '{"category":"Study","other_topic":null,"confidence":"high"}'}}]
+        }
+        mock_http = MagicMock()
+        mock_http.__enter__.return_value = mock_http
+        mock_http.post.return_value = mock_resp
+
+        with unittest.mock.patch("classify_reels.httpx.Client", return_value=mock_http):
+            client = classify_reels.ProviderClient("openai", "sk-openai")
+            out = client.generate("gpt-4o-mini", [[b"jpg"]], "prompt", 80, False)
+        self.assertIn('"Study"', out)
+        self.assertTrue(mock_http.post.call_args.args[0].endswith("/chat/completions"))
+
+        # Anthropic 429 raises RateLimitError
+        mock_429 = MagicMock()
+        mock_429.status_code = 429
+        mock_429.text = "rate limit"
+        mock_http.post.return_value = mock_429
+        with unittest.mock.patch("classify_reels.httpx.Client", return_value=mock_http):
+            anth = classify_reels.ProviderClient("anthropic", "sk-anth")
+            with self.assertRaises(classify_reels.RateLimitError):
+                anth.generate("claude-3-5-haiku-latest", [[b"jpg"]], "prompt", 80, False)
+
+    def test_classify_batch_falls_back_on_malformed_json(self) -> None:
+        mock_client = MagicMock()
+        mock_client.models.generate_content.side_effect = [
+            SimpleNamespace(text="not valid json"),
+            _json_single("Study", None, "high"),
+            _json_single("Exercise", None, "high"),
+        ]
+        preds = classify_reels.classify_batch(
+            mock_client,
+            [[b"f1"], [b"f2"]],
+            model="gemini-2.5-flash",
+        )
+        self.assertEqual(preds, [("Study", None, "high"), ("Exercise", None, "high")])
+        self.assertEqual(mock_client.models.generate_content.call_count, 3)
+
+    def test_main_cache_toggle_and_auto_provider_api_key(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "downloads"
+            src.mkdir()
+            cfg_path = Path(tmp) / classify_reels.CONFIG_FILENAME
+
+            with unittest.mock.patch("classify_reels.DEFAULT_CONFIG_PATH", cfg_path), \
+                 unittest.mock.patch("classify_reels.load_dotenv"), \
+                 unittest.mock.patch("classify_reels.process_folder", return_value={"Errors": 0}) as mock_pf, \
+                 unittest.mock.patch.dict("os.environ", {"USERPROFILE": tmp}, clear=True):
+                rc = classify_reels.main([
+                    "-y",
+                    "--source", str(src),
+                    "--model", "gpt-4o-mini",
+                    "--api-key", "sk-openai-only",
+                    "--no-cache",
+                ])
+                self.assertEqual(rc, 0)
+                self.assertFalse(mock_pf.call_args.kwargs["use_creator_cache"])
+                self.assertEqual(mock_pf.call_args.kwargs["provider_keys"], {"openai": "sk-openai-only"})
+
+                # --cache re-enables creator cache
+                rc2 = classify_reels.main(["-y", "--source", str(src), "--cache", "--api-key", "sk-openai-only"])
+                self.assertEqual(rc2, 0)
+                self.assertTrue(mock_pf.call_args.kwargs["use_creator_cache"])
+
+    def test_rename_category_respects_new_name_aliases_and_hints_on_next_sort(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "downloads"
+            src.mkdir()
+            cache_path = src / classify_reels.CREATOR_CACHE_FILENAME
+            classify_reels.save_classifier_state(
+                cache_path,
+                creators={},
+                custom_categories=["Music Poster"],
+            )
+            classify_reels.rename_category(
+                src,
+                "Music Poster",
+                "Poster",
+                hint="all posters, music or movie posters",
+                cache_path=cache_path,
+            )
+
+            f1 = src / "p1.mp4"
+            f2 = src / "p2.mp4"
+            _create_dummy_mp4(f1, seed=21)
+            _create_dummy_mp4(f2, seed=22)
+
+            mock_client = MagicMock()
+            # Even if model replies with old name or "Other: Movie Poster", both route to Poster
+            mock_client.models.generate_content.return_value = _json_batch(
+                ("Music Poster", None, "high"),
+                ("Other", "Movie Poster", "high"),
+            )
+
+            counts = classify_reels.process_folder(
+                source_dir=src,
+                dest_root=src,
+                client=mock_client,
+                dry_run=False,
+                delay=0,
+                cache_path=cache_path,
+            )
+            self.assertEqual(counts["Poster"], 2)
+            self.assertTrue((src / "Poster" / f1.name).exists())
+            self.assertTrue((src / "Poster" / f2.name).exists())
+
+            sent_prompt = str(mock_client.models.generate_content.call_args.kwargs["contents"][-1])
+            self.assertIn("Poster", sent_prompt)
+            self.assertNotIn("Music Poster", sent_prompt)
+            self.assertIn("Hints: Poster=all posters, music or movie posters.", sent_prompt)
+
+    def test_add_category_unlocks_other_creators_and_guides_same_api_call(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "downloads"
+            src.mkdir()
+            cache_path = src / classify_reels.CREATOR_CACHE_FILENAME
+            classify_reels.save_classifier_state(
+                cache_path,
+                creators={"designer_a": "Other", "gym_b": "Exercise"},
+                custom_categories=[],
+                creator_stats={
+                    "designer_a": {"counts": {"Other": 2}, "other_kind": "Poster"},
+                    "gym_b": {"counts": {"Exercise": 2}, "other_kind": None},
+                },
+            )
+
+            added = classify_reels.add_category(
+                src,
+                "Poster",
+                hint="posters, flyers, album covers",
+                cache_path=cache_path,
+            )
+            self.assertTrue(added)
+
+            creators, custom_cats, _ = classify_reels.load_classifier_state(src, cache_path)
+            self.assertIn("Poster", custom_cats)
+            self.assertNotIn("designer_a", creators)
+            self.assertEqual(creators.get("gym_b"), "Exercise")
+
+            p1 = src / "designer_a_1234567890.mp4"
+            _create_dummy_mp4(p1, seed=23)
+            mock_client = MagicMock()
+            mock_client.models.generate_content.return_value = _json_single("Poster", None, "high")
+
+            counts = classify_reels.process_folder(
+                source_dir=src,
+                dest_root=src,
+                client=mock_client,
+                dry_run=False,
+                delay=0,
+                cache_path=cache_path,
+            )
+            self.assertEqual(counts["Poster"], 1)
+            self.assertTrue((src / "Poster" / p1.name).exists())
+            sent_prompt = str(mock_client.models.generate_content.call_args.kwargs["contents"][-1])
+            self.assertIn("Hints: Poster=posters, flyers, album covers.", sent_prompt)
+
+    def test_set_category_hint_and_manage_menu_add_and_edit_hint(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Option 4: Add "Poster" with hint; Option 5: Edit hint on "Poster"; Enter: Back
+            with unittest.mock.patch(
+                "builtins.input",
+                side_effect=["4", "Poster", "music posters", "5", "Poster", "all posters and flyers", ""],
+            ):
+                classify_reels._prompt_manage_categories(root)
+
+            hints, _ = classify_reels.load_category_rules(root)
+            self.assertEqual(hints.get("Poster"), "all posters and flyers")
+
+            # Clearing hint removes it
+            classify_reels.set_category_hint(root, "Poster", None)
+            hints_after, _ = classify_reels.load_category_rules(root)
+            self.assertNotIn("Poster", hints_after)
 
 
 if __name__ == "__main__":

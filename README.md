@@ -15,6 +15,7 @@ Instead of uploading or processing entire videos locally, this tool grabs the mi
 - **Automatic Category Discovery**: Temporarily indexes `Other` media by topic (e.g., `Other: Cooking`). When multiple items share a topic at the end of a run, it creates a dedicated folder, moves them out of `Other/`, remembers the new category for future runs, and cleans up the temporary index.
 - **Multi-Provider API Keys**: Supports Google Gemini (`GEMINI_API_KEY`), OpenAI (`OPENAI_API_KEY`), Anthropic (`ANTHROPIC_API_KEY`), OpenRouter (`OPENROUTER_API_KEY`), Groq (`GROQ_API_KEY`), or any OpenAI-compatible `--base-url`.
 - **Interactive Rate-Limit Fallback**: If a model hits rate limits after retries, displays a numbered list of free-tier Gemini Flash models (`gemini-2.5-flash`, `gemini-2.5-flash-lite`, `gemini-2.0-flash`, `gemini-2.0-flash-lite`, plus any additional Flash models available on your API key) or lets you enter any custom model ID (including from another configured provider) and continue without losing progress.
+- **Persistent Settings & Startup Menu**: Remembers your last-used settings (source/dest folders, provider, model, `--min-new-category`, etc.) in `.classifier_config.json`. On interactive startup, shows your current settings and lets you start, change settings, or manage categories (`rename`, `combine`, `remove`). Use `-y` / `--yes` to skip the menu.
 - **Safe File Handling**: Automatically creates category subfolders, avoids overwriting duplicate filenames (`reel (1).mp4`), and supports `--dry-run` to preview before moving.
 
 ## Prerequisites
@@ -113,6 +114,7 @@ python classify_reels.py --help
 | `--groq-api-key` | From `.env` / env | Groq API key override (`GROQ_API_KEY`) |
 | `--base-url` | `None` | Custom OpenAI-compatible base URL |
 | `--list-models` | `False` | List selectable Gemini Flash models (and other provider defaults) and exit |
+| `-y`, `--yes` | `False` | Skip the interactive startup menu and start immediately with remembered settings |
 | `--no-cache` | `False` | Disable creator-based auto-classification cache |
 
 ## Running Tests

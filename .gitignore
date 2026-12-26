@@ -2,6 +2,8 @@
 .env
 .env.*
 !.env.example
+.classifier_config.json
+.creator_cache.json
 
 # Python
 __pycache__/
