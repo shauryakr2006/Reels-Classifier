@@ -86,10 +86,16 @@ python classify_reels.py --model gemini-2.5-flash-lite
 python classify_reels.py --provider openai --model gpt-4o-mini
 ```
 
+**Show all available CLI flags:**
+```bash
+python classify_reels.py --help
+```
+
 ### CLI Options
 
 | Flag | Default | Description |
 | --- | --- | --- |
+| `-h`, `--help` | — | Show all available flags and exit |
 | `-s`, `--source` | `~/Downloads` | Folder containing reels and images |
 | `-d`, `--dest` | Same as `--source` | Root folder where `Study/`, `Fashion/`, `Exercise/`, `Other/` are created |
 | `--provider` | `auto` | Provider (`auto`, `gemini`, `openai`, `anthropic`, `openrouter`, `groq`, `openai-compatible`) |
@@ -99,6 +105,7 @@ python classify_reels.py --provider openai --model gpt-4o-mini
 | `--batch-size` | `5` | Number of items per Gemini batch request |
 | `--workers` | `3` | Number of parallel worker threads |
 | `--skip-duplicates` | `False` | Skip moving SHA-256 duplicate files |
+| `--min-new-category` | `2` | Minimum matching `Other` items required to create a new category folder |
 | `--api-key` | From `.env` / env | API key override for the selected provider |
 | `--openai-api-key` | From `.env` / env | OpenAI API key override (`OPENAI_API_KEY`) |
 | `--anthropic-api-key` | From `.env` / env | Anthropic API key override (`ANTHROPIC_API_KEY`) |

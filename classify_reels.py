@@ -1510,6 +1510,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Skip moving duplicate files (by SHA-256) instead of moving them to the same category",
     )
     parser.add_argument(
+        "--min-new-category",
+        type=int,
+        default=2,
+        help="Minimum number of matching 'Other' items required to create a new category folder (default: 2)",
+    )
+    parser.add_argument(
         "--api-key",
         default=None,
         help="API key override for the selected provider (or GEMINI_API_KEY / GOOGLE_API_KEY)",
@@ -1631,6 +1637,7 @@ def main(argv: list[str] | None = None) -> int:
         batch_size=args.batch_size,
         workers=args.workers,
         skip_duplicates=args.skip_duplicates,
+        min_new_category_count=max(1, args.min_new_category),
         on_rate_limit=prompt_model_change if sys.stdin.isatty() else None,
         provider_keys=provider_keys,
         base_url=args.base_url,
